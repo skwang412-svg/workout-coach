@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Workout coach</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><meta name="theme-color" content="#08090b"><meta name="version" content="1334006d9e04"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css"></head>
+<body>
+<main id="app"><p class="muted">Opening your workouts…</p></main>
+<nav id="nav" aria-label="Screens"></nav>
+<section id="cam" hidden aria-label="Camera coach">
+  <div id="camTop"><button class="sq" data-act="cam-close" aria-label="Close"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><b id="camName"></b><span id="camSet"></span></div>
+  <div id="stage"><video id="video" playsinline muted></video><canvas id="skel"></canvas>
+    <p id="camMsg" role="status"></p><div id="camCount"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="54"/><circle id="camRing" cx="60" cy="60" r="54"/></svg><b id="camReps">0</b><span id="camGoal"></span></div>
+    <div id="camPhase" hidden><b></b><span></span></div><p id="camCue" role="status"></p></div>
+  <div id="camPanel"></div>
+</section>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="pwa.js"></script>
+<script type="module" src="app.js"></script>
+</body></html>
