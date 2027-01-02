@@ -52,7 +52,9 @@ export function afterSet(active, profile, now = Date.now(), sessions = []) {
     // Two short sets and still far off: stop here, there is nothing more to gain today.
     if (!own && it.dropped && R < lo && n >= 1 && it.log.length >= 3) { it.sets = it.log.length; return done('down', `That's enough of this one. ${R} still counts, and we move on.`); }
     if (loaded(e) || isBand(e)) {
-      if (R < lo) {
+      // With small dumbbells the next one down can be half the weight. If he was close, the same weight for fewer reps trains more.
+      const big = loaded(e) && down(e, s.w, profile) < s.w * 0.6 && R >= lo * 0.6;
+      if (R < lo && !big) {
         let w = s.w, x = lo; if (isBand(e)) { w = down(e, w, profile); } else { const max = s.w * (1 + Math.max(1, R) / 30); for (let g = 0; g < 12; g++) { const d = down(e, w, profile); if (d >= w) break; w = d; x = Math.floor(30 * (max / w - 1)) - 2; if (x >= lo) break; } x = clamp(x, lo, Math.max(lo, Math.min(e.hi, plan[0]))); }
         if (w < s.w) { it.dropped = 1; set(fall(x), { w }); return done('down', `You got ${R}, so ${wt(e, s.w)} is too heavy today. Take ${wt(e, w)} for ${x}.`); }
       }
