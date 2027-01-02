@@ -400,9 +400,14 @@ function fixSet(i, edit) {
   if (cam?.mode === 'practice') { edit(cam.item.log[i]); return panel(); } const it = item();
   if (i === it.log.length - 1) { ui.edit = ui.edit >= 0 ? i : -1; return rejudge(edit, true); } edit(it.log[i]); commit(); refresh();
 }
-document.addEventListener('change', (ev) => { const n = ev.target.dataset?.num, v = parseFloat(ev.target.value); if (n && TYPED[n]) TYPED[n](ev.target.dataset, Number.isFinite(v) ? v : -1); });
+document.addEventListener('change', (ev) => { const n = ev.target.dataset?.num, v = parseFloat(ev.target.value); if (!n || !TYPED[n]) return;
+  const d = { ...ev.target.dataset }, run = () => TYPED[n](d, Number.isFinite(v) ? v : -1); if (down) typed = run; else run();
+});
+// Tapping a button right after typing: take the number first, then the tap. Redrawing in between would swallow the tap.
+let down = false, typed = null; const settle = () => { const f = typed; typed = null; f?.(); };
+document.addEventListener('pointerdown', () => { down = true; }, true); for (const k of ['pointerup', 'pointercancel']) document.addEventListener(k, () => { down = false; setTimeout(settle, 400); }, true);
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.dataset?.num) ev.target.blur(); });
-document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-act]'); if (b) ACT[b.dataset.act]?.(b.dataset, b); });
+document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-act]'); settle(); if (b) ACT[b.dataset.act]?.(b.dataset, b); });
 document.addEventListener('input', (ev) => {
   const { id, value, checked, dataset } = ev.target, p = P();
   if (['ft', 'in', 'lb', 'weights', 'facing', 'exp'].includes(id)) p[id] = value;
@@ -459,7 +464,8 @@ function closeCam() {
 // Counts down on screen; `at` runs on each whole second left. Resolves false if the screen was closed.
 async function wait(sec, at) {
   const me = cam; me.until = Date.now() + sec * 1000; let shown = null;
-  while (cam === me && Date.now() < me.until) { const left = Math.ceil((me.until - Date.now()) / 1000); if (left !== shown) { shown = left; at(left); } await new Promise((r) => setTimeout(r, 100)); }
+  while (cam === me && Date.now() < me.until) { if (document.activeElement?.dataset?.num) me.until = Math.max(me.until, Date.now() + 3000); // he is typing, so the rest waits
+    const left = Math.ceil((me.until - Date.now()) / 1000); if (left !== shown) { shown = left; at(left); } await new Promise((r) => setTimeout(r, 100)); }
   return cam === me;
 }
 async function warmup() {
