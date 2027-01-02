@@ -2,16 +2,17 @@
 import { EXERCISES } from './exercises.js';
 import { BY_ID, BANDS, PATTERNS, WEEKS, PROGRAM, warmupFor, planSeconds, allowed, planState, effort, buildPlan, ahead, makeItem, stepWeight, candidates, past, reps2 } from './planner.js';
 import { aim, judge, again, undo, missed, nextChanges } from './adapt.js';
-import { Coach, TRACKERS, tipFor, problems } from './coach.js';
+import { Coach, TRACKERS, CUE_TEXT, trackerFor, tipFor, problems } from './coach.js';
 import { load, save, clean, saveFailed } from './store.js';
 import { unlock, beep, say, hush, heard } from './sound.js';
+import { canListen, listen, stopListening } from './listen.js';
 import { loadPose } from './pose.js';
 import { hasFig, place } from './figure.js';
 import { PHASE, drawGraph, tempoBars, avgTempo, trend } from './viz.js';
 
 const $ = (id) => document.getElementById(id), app = $('app');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-let db = load(), ui = { ex: null, q: '', pat: '', eq: '', trend: '', confirm: '', open: -1, ses: '', week: 0, from: '' };
+let db = load(), ui = { ex: null, q: '', bq: '', area: '', edit: -1, pat: '', eq: '', trend: '', confirm: '', open: -1, ses: '', week: 0, from: '' };
 const P = () => db.profile, hosted = !!document.querySelector('meta[name=version]'); // hosted: the installable copy, outside Claude
 const inches = () => (+P().ft || 0) * 12 + (+P().in || 0);
 const commit = () => { if (!save(db)) toast('This browser is not saving. Use Chrome, not a private tab.'); };
@@ -42,7 +43,7 @@ let toastT; function toast(t) { const el = $('toast'); el.textContent = t; el.hi
 const TABS = [['today', 'Today'], ['plan', 'Plan'], ['library', 'Exercises'], ['history', 'History'], ['profile', 'Profile']];
 function render() {
   const v = db.view;
-  $('nav').innerHTML = TABS.map(([k, t]) => `<button data-act="go" data-v="${k}" class="${v === k || (k === 'today' && ['workout', 'summary'].includes(v)) ? 'on' : ''}">${icon(k)}${t}</button>`).join('');
+  $('nav').innerHTML = TABS.map(([k, t]) => `<button data-act="go" data-v="${k}" class="${v === k || (k === 'today' && ['workout', 'summary', 'build', 'setup'].includes(v)) ? 'on' : ''}">${icon(k)}${t}</button>`).join('');
   app.innerHTML = (SCREENS[v] || SCREENS.today)(); place(app);
   const lic = $('lic'); if (lic) fetch('fig/LICENSES.txt').then((q) => q.text()).then((t) => { lic.textContent = t; }).catch(() => {});
 }
@@ -103,6 +104,7 @@ const SCREENS = {
     if (a) return `<p class="eyebrow">In progress</p><h1>${esc(a.name || 'Your workout')}</h1><ol class="plan">${a.items.map((it, i) => { const e = BY_ID[it.ex], n = it.log.length; return `<li><button class="face" data-act="jump" data-i="${i}"><i class="no ${n >= it.sets ? 'ok' : ''}">${n >= it.sets ? '✓' : i + 1}</i><span class="grow"><h3>${esc(e.name)}</h3><b class="dose">${setsLine(e, it)}</b><span class="muted">${n ? `${n} of ${few(it.sets, 'set')} done` : weightLine(e, it)}</span></span>${thumb(e)}</button></li>`; }).join('')}</ol><div class="dock"><button class="main" data-act="resume">Continue workout</button></div>`;
     const pl = ensurePlan(), st = ST(), again = db.sessions.some((s) => new Date(s.start).toDateString() === new Date().toDateString() && Number.isInteger(s.n) && !s.part), first = !db.sessions.length;
     return `${again ? '<p class="doneday">✓ You\'re done for today. This one is next.</p>' : ''}<p class="eyebrow">Week ${st.week} of 8, workout ${st.day + 1} of 4</p><h1>${esc(pl.name)}</h1><p class="muted" id="facts">${factsLine(pl)}</p>
+    <button class="wide ownb" data-act="own">${db.own?.items.length ? `Back to your own workout (${few(db.own.items.length, 'exercise')})` : 'Make my own workout instead'}</button>
     <div class="time"><span>Time you have</span><button data-act="min" data-d="-5" aria-label="5 minutes less">−</button><b id="minutes" aria-live="polite">${db.minutes} min</b><button data-act="min" data-d="5" aria-label="5 minutes more">+</button></div>
     ${need ? `<div class="card slim"><div class="grow"><h3>Add your height and weight first</h3><p class="muted">Your starting weights come from them.</p></div><button data-act="go" data-v="profile">Add</button></div>` : first ? '<p class="tip">First workout: these weights are my starting guess for your size. After your first set I correct them.</p>' : ''}
     ${hosted ? hostCards(need) : ''}${pl.why.map((t) => `<p class="tip">${esc(t)}</p>`).join('')}<div id="planList">${planList(pl)}</div>
@@ -126,6 +128,26 @@ const SCREENS = {
     ${st.started ? (ui.confirm === 'restart' ? '<div class="card pad"><p>Start again from week 1? Your workouts and weights are kept.</p><div class="row"><button data-act="restart">Start again</button><button data-act="unconfirm">Keep going</button></div></div>' : '<p><button class="quiet" data-act="askrestart">Start the plan again</button></p>') : ''}`;
   },
 
+  // His own workout, step 1: pick the exercises. Also used to add one to a workout under way.
+  build() {
+    const a = db.active, n = a ? 0 : db.own?.items.length || 0, last = !a && !n && !ui.bq && lastOwn();
+    return `${a ? '<button class="quiet back" data-act="resume">Back to your workout</button>' : ''}<h1>${a ? 'Add an exercise' : 'Your own workout'}</h1><p>${a ? 'Tap one to put it at the end of this workout.' : 'Tap the exercises you want today. Your plan waits where it is.'}</p>
+    ${last ? `<div class="card slim"><div class="grow"><h3>Same as last time?</h3><p class="muted">${esc(last.items.map((i) => BY_ID[i.ex].name).join(', '))}</p></div><button data-act="ownlast">Use it</button></div>` : ''}
+    <input id="bq" type="search" aria-label="Search exercises" value="${esc(ui.bq)}" placeholder="Search: row, curl, chest">
+    <div class="chips" role="group" aria-label="Body area">${[['', 'All'], ...AREAS.filter((x) => pickable().some((e) => x[2].includes(e.pat)))].map(([k, t]) => `<button data-act="area" data-k="${k}" class="${ui.area === k ? 'on' : ''}" aria-pressed="${ui.area === k}">${t}</button>`).join('')}</div>
+    <div id="picks">${pickList()}</div>
+    <div class="dock">${a ? '<button class="main" data-act="resume">Back to your workout</button>' : `<button class="main" id="nextb" data-act="ownset" ${n ? '' : 'disabled'}>${n ? `Next: ${few(n, 'exercise')}` : 'Pick at least one'}</button>`}</div>`;
+  },
+  // Step 2: sets, reps and weight for each, then start.
+  setup() {
+    const o = db.own; if (!o?.items.length || db.active) return SCREENS.today();
+    return `<button class="quiet back" data-act="own">Add or remove exercises</button><h1>Your own workout</h1><p class="muted">${few(o.items.length, 'exercise')}, about ${minutesOf({ warm: o.warm, items: o.items })} minutes. Tap a number to type it.</p>
+    ${o.items.map((it, i) => { const e = BY_ID[it.ex], h = past(e.id, db.sessions)[0]; return `<section class="card pad own1"><div class="ownh"><i class="no">${i + 1}</i><h3 class="grow">${esc(e.name)}</h3>${i ? `<button class="sq quiet" data-act="ownup" data-i="${i}" aria-label="Move ${esc(e.name)} up">${icon('up')}</button>` : ''}<button class="sq quiet" data-act="owndrop" data-i="${i}" aria-label="Remove ${esc(e.name)}">${icon('close')}</button></div>
+      <p class="muted">${h ? `Last time: ${h.sets.map((q) => esc(setText(e, q))).join(', ')}` : 'First time, so the weight is my guess.'}</p><div class="duo">${num('os', it.sets, 'Sets', 'sets', `data-i="${i}"`)}${num('or', it.reps[0], unitOf(e).replace(/^./, (c) => c.toUpperCase()), e.load === 'time' ? 'seconds' : 'reps', `data-i="${i}"`)}</div>${weightNum(e, it.w, 'ow', `data-i="${i}"`)}</section>`; }).join('')}
+    <label class="check"><input type="checkbox" id="ownwarm" ${o.warm ? 'checked' : ''}>Start with the 2-minute warm-up</label>
+    <div class="dock"><button class="main" data-act="ownstart">Start workout</button></div>`;
+  },
+
   workout() {
     const a = db.active; if (!a) return SCREENS.today(); if (ui.ex) return detail(BY_ID[ui.ex]);
     if (a.warm) return `<p class="eyebrow">First, 2 minutes</p><h1>Warm-up</h1><p class="muted">Four easy moves, 30 seconds each. I'll call them out.</p>${warmupFor(P()).map((i) => `<div class="card"><div class="face">${thumb(BY_ID[i])}<span class="grow"><h3>${esc(BY_ID[i].name)}</h3></span></div></div>`).join('')}
@@ -135,10 +157,10 @@ const SCREENS = {
     return `<div class="track" role="img" aria-label="Exercise ${a.cur + 1} of ${a.items.length}">${a.items.map((x, i) => `<i style="--f:${Math.min(1, x.log.length / x.sets)}" class="${i === a.cur ? 'on' : ''}"></i>`).join('')}</div><p class="eyebrow ex">Exercise ${a.cur + 1} of ${a.items.length}</p>
     <div class="exh"><div class="grow"><h1>${esc(e.name)}</h1><p class="lead">${setsLine(e, { ...it, plan: 0 })}${e.load === 'time' ? '' : `, ${esc(loadText(e, it.w))}`}</p></div><button class="watch" data-act="watch">${thumb(e)}Watch it</button></div>
     ${setTable(e, it)}${a.change?.cur === a.cur && k ? coachBox(a.change, it, false) : ''}${!k && reason(it) ? `<p class="chg up">${esc(reason(it))}</p>` : ''}
-    ${done ? '' : `<div class="card pad">${weightStep(e, it.w, 'w')}<div class="step"><button data-act="hand" data-d="-1" aria-label="Fewer">−</button><b>${it.hand ?? aim(it)}</b><button data-act="hand" data-d="1" aria-label="More">+</button><span class="muted">${unit}${reps2(e) === 2 ? ' each side' : ''}</span></div>${e.cam || time ? `<button class="wide" data-act="logset">${e.cam ? `Log set ${k + 1} without the camera` : `Log set ${k + 1} without the timer`}</button>` : '<p class="muted">Change the number if you got more or fewer, then tap the button below.</p>'}</div>`}
+    ${ui.edit >= 0 && it.log[ui.edit] ? didBox(e, it, ui.edit) : ''}${done ? '' : `<div class="card pad"><h3>Set ${k + 1}</h3>${weightNum(e, it.w, 'w')}${num('hand', it.hand ?? aim(it), unitOf(e), unit)}${e.cam || time ? `<button class="wide" data-act="logset">${e.cam ? `Log set ${k + 1} without the camera` : `Log set ${k + 1} without the timer`}</button>` : '<p class="muted">Put in what you did, then tap the button below.</p>'}</div>`}
     <div id="show">${demo(e)}</div><details class="card pad"><summary>How to do it</summary><ol>${e.how.map((h) => `<li>${esc(h)}</li>`).join('')}</ol>${a.rir != null && !time ? `<p class="muted">${effort(a.rir)}</p>` : ''}</details>
     ${nx && !done ? `<p class="muted">Next: ${esc(BY_ID[nx.ex].name)}, ${setsLine(BY_ID[nx.ex], { ...nx, plan: 0 })}</p>` : ''}
-    <p class="row">${a.cur ? '<button class="quiet" data-act="prev">Back</button>' : ''}${!done && nx ? '<button class="quiet" data-act="next">Skip exercise</button>' : ''}<button class="quiet" data-act="finish">End workout</button></p>
+    <p class="row">${a.cur ? '<button class="quiet" data-act="prev">Back</button>' : ''}${!done && nx ? '<button class="quiet" data-act="next">Skip exercise</button>' : ''}${a.own ? '<button class="quiet" data-act="own">Add exercise</button>' : ''}<button class="quiet" data-act="finish">End workout</button></p>
     ${ui.confirm === 'finish' ? '<div class="card pad" id="ask"><p>No sets are logged yet. End without saving?</p><div class="row"><button data-act="discard">End it</button><button data-act="unconfirm">Keep going</button></div></div>' : ui.confirm === 'early' ? `<div class="card pad" id="ask"><p>End here? ${esc(leftText(a))}</p><div class="row"><button data-act="finish" data-sure="1">End and save</button><button data-act="unconfirm">Keep going</button></div></div>` : ''}
     <div class="dock">${main}</div>`;
   },
@@ -146,8 +168,8 @@ const SCREENS = {
   summary() {
     const s = db.sessions.find((x) => x.id === db.lastDone); if (!s) return SCREENS.today();
     const st = ST(), all = rest32(), pl = all[st.n], sets = s.items.reduce((a, i) => a + i.sets.length, 0), vol = s.items.reduce((a, i) => a + i.sets.reduce((b, q) => { const l = BY_ID[i.ex]?.load; return b + (l === 'db' ? 2 : l === 'db1' ? 1 : 0) * q.w * q.r; }, 0), 0);
-    return `<p class="eyebrow">${s.n != null ? `Week ${Math.floor(s.n / 4) + 1}, ${WU(s.n).toLowerCase()}` : 'Saved'}</p><h1>${s.part ? 'Saved what you did' : 'Workout done'}</h1><div class="stats"><div><b>${Math.max(1, Math.round((s.end - s.start) / 60000))}</b><span>minute${s.end - s.start < 90000 ? '' : 's'}</span></div><div><b>${sets}</b><span>set${sets === 1 ? '' : 's'}</span></div><div><b>${vol.toLocaleString()}</b><span>lb lifted</span></div></div>
-    ${pl ? `<div class="card pad nextup"><span class="eyebrow">${db.wrap ? 'All 8 weeks done. Week 1 again, with your new weights' : s.part ? 'You stopped early, so this one stays next' : 'Next time'}</span><h2>${WU(st.n)}: ${esc(pl.name)}</h2><p class="muted">Any day you like. ${few(pl.items.length, 'exercise')}, about ${minutesOf(pl)} minutes.</p></div>` : ''}
+    return `<p class="eyebrow">${s.own ? 'Your own workout' : s.n != null ? `Week ${Math.floor(s.n / 4) + 1}, ${WU(s.n).toLowerCase()}` : 'Saved'}</p><h1>${s.part ? 'Saved what you did' : 'Workout done'}</h1><div class="stats"><div><b>${Math.max(1, Math.round((s.end - s.start) / 60000))}</b><span>minute${s.end - s.start < 90000 ? '' : 's'}</span></div><div><b>${sets}</b><span>set${sets === 1 ? '' : 's'}</span></div><div><b>${vol.toLocaleString()}</b><span>lb lifted</span></div></div>
+    ${pl ? `<div class="card pad nextup"><span class="eyebrow">${db.wrap ? 'All 8 weeks done. Week 1 again, with your new weights' : s.part ? 'You stopped early, so this one stays next' : s.own ? 'Your plan, right where it was' : 'Next time'}</span><h2>${WU(st.n)}: ${esc(pl.name)}</h2><p class="muted">Any day you like. ${few(pl.items.length, 'exercise')}, about ${minutesOf(pl)} minutes.</p></div>` : ''}
     ${changesCard(s)}<h2>What you did</h2>
     ${s.items.map((i) => { const e = BY_ID[i.ex]; if (!e) return ''; const at = Object.keys(all).map(Number).sort((a, b) => a - b).find((n) => all[n].items.some((x) => x.ex === i.ex)), nx = at != null && all[at].items.find((x) => x.ex === i.ex), f = {}; let reps = 0; i.sets.forEach((q) => { if (q.cam) { reps += q.r; for (const [k, v] of Object.entries(q.faults || {})) f[k] = (f[k] || 0) + v; } }); const tip = e.cam && reps ? tipFor(e.cam, f, reps) : '', t = i.sets.flatMap((q) => q.tempo || []);
       return `<div class="card pad"><div class="face">${thumb(e)}<span class="grow"><h3>${esc(e.name)}</h3><span class="dose">${i.sets.map((q) => esc(setText(e, q))).join(', ')}</span></span></div>${t.length ? tempoLine(t, orderOf(e)) : ''}${tip ? `<p><span class="fixmark">Work on</span> ${esc(tip)}</p>` : ''}${nx ? `<p class="muted">Again in ${WU(at)}: ${setsLine(e, { ...nx, plan: 0 })}${loadText(e, nx.w) && e.load !== 'bw' ? ', ' + esc(loadText(e, nx.w)) : ''}.</p>` : ''}</div>`; }).join('')}
@@ -173,7 +195,7 @@ const SCREENS = {
     <div class="card pad"><h3>${days.reduce((a, x) => a + x.n, 0)} sets in the last 7 days</h3><div class="week">${days.map((x) => `<div><em>${x.n || ''}</em><i style="height:${Math.round(x.n / most * 72) + 3}px" class="${x.n ? 'on' : ''}"></i><span>${x.d.toLocaleDateString(undefined, { weekday: 'narrow' })}</span></div>`).join('')}</div></div>
     ${S.length ? '' : '<p class="muted">Finish a workout and it shows up here, with every set, weight and rep time.</p>'}
     ${e ? `<div class="card pad"><select id="trend" aria-label="Exercise">${used.map((i) => `<option value="${esc(i)}" ${i === id ? 'selected' : ''}>${esc(BY_ID[i].name)}</option>`).join('')}</select>${trend(H.map((h) => ({ x: new Date(h.when).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), y: best(h), text: esc(h.sets.map((s) => setText(e, s)).join(', ')) })), loaded ? 'lb' : e.load === 'time' ? 'seconds' : 'reps')}<ul class="plain">${[...H].reverse().map((h) => `<li><span>${day(h.when)}</span> ${h.sets.map((s) => esc(setText(e, s))).join(', ')}</li>`).join('')}</ul></div>` : ''}
-    ${S.length ? '<h2>Workouts</h2>' : ''}${S.map((s) => { const open = ui.ses === s.id; return `<div class="card"><button class="face pad" data-act="ses" data-id="${esc(s.id)}" aria-expanded="${open}"><span class="grow"><h3>${s.name ? `${WU(s.n)}: ${esc(s.name)}` : day(s.start)}</h3><span class="dose">${s.name ? `${day(s.start)}, ` : ''}${Math.max(1, Math.round((s.end - s.start) / 60000))} minutes, ${s.items.reduce((a, i) => a + i.sets.length, 0)} sets</span></span></button>
+    ${S.length ? '<h2>Workouts</h2>' : ''}${S.map((s) => { const open = ui.ses === s.id; return `<div class="card"><button class="face pad" data-act="ses" data-id="${esc(s.id)}" aria-expanded="${open}"><span class="grow"><h3>${s.own ? 'Your own workout' : s.name ? `${WU(s.n)}: ${esc(s.name)}` : day(s.start)}</h3><span class="dose">${s.name || s.own ? `${day(s.start)}, ` : ''}${Math.max(1, Math.round((s.end - s.start) / 60000))} minutes, ${s.items.reduce((a, i) => a + i.sets.length, 0)} sets</span></span></button>
       ${open ? `<div class="more">${s.items.map((i) => { const x = BY_ID[i.ex] || { name: i.ex, load: 'db' }; return `<h3>${esc(x.name)}</h3><div class="sets">${i.sets.map((q) => `<div class="set"><b>${esc(setText(x, q))}</b>${q.tempo?.length ? tempoBars(q.tempo, orderOf(x)) : ''}</div>`).join('')}</div>${i.sets.some((q) => q.tempo?.length) ? tempoLine(i.sets.flatMap((q) => q.tempo || []), orderOf(x)) : ''}`; }).join('')}
       ${ui.confirm === s.id ? `<div class="row"><button data-act="delses" data-id="${esc(s.id)}">Yes, delete it</button><button data-act="unconfirm">Keep it</button></div>` : `<button class="quiet" data-act="askdel" data-id="${esc(s.id)}">Delete workout</button>`}</div>` : ''}</div>`; }).join('')}
     <details class="card pad"><summary>Backup</summary><p class="muted">Your history is only on this phone. Clearing Chrome's data erases it, so keep a copy now and then.</p>
@@ -195,7 +217,9 @@ const SCREENS = {
     <label class="check"><input type="checkbox" id="voice" ${p.voice ? 'checked' : ''}>Speak form cues</label>
     <label class="check"><input type="checkbox" id="sound" ${p.sound ? 'checked' : ''}>Beep on every rep</label>
     <label class="check"><input type="checkbox" id="count" ${p.count ? 'checked' : ''}>Say the rep number too</label>
+    ${canListen() ? `<label class="check"><input type="checkbox" id="listen" ${p.listen ? 'checked' : ''}>Answer the coach by voice</label><p class="muted">When I correct you and I'm wrong, say "that counted" or "that's wrong". <b>Chrome sends those few seconds of sound to Google</b> to turn them into words. Leave this off and nothing is sent: tap the button, or hold the rep still for 2 seconds.</p>${p.listen ? '<p><button data-act="listentest">Try it</button></p><p id="listenout" class="muted" role="status"></p>' : ''}` : ''}
     <p><button data-act="voicetest">Test the voice</button></p><p id="voiceout" class="muted" role="status"></p>
+    ${Object.keys(db.fit).some((id) => BY_ID[id]) ? `<h2>What you taught the coach</h2>${Object.keys(db.fit).filter((id) => BY_ID[id]).map((id) => taught(BY_ID[id], true)).join('')}` : ''}
     <label for="ready">Time to get in position</label><select id="ready">${[5, 10, 15, 20].map((n) => `<option value="${n}" ${+p.ready === n ? 'selected' : ''}>${n} seconds</option>`).join('')}</select>
     <label for="facing">Camera</label><select id="facing"><option value="user" ${p.facing === 'user' ? 'selected' : ''}>Front, so you can see the screen</option><option value="environment" ${p.facing !== 'user' ? 'selected' : ''}>Back</option></select>
     <h2>Check the tracker</h2><p class="muted">Runs the pose tracker on a test photo, without the camera.</p><p><button data-act="selftest">Run the check</button></p><p id="testout" role="status"></p>
@@ -211,14 +235,14 @@ function detail(e) {
   return `<button class="quiet back" data-act="exback">${{ today: "Back to today's workout", plan: 'Back to your plan', workout: 'Back to your workout' }[ui.from] || 'Back to all exercises'}</button>${demo(e)}<h1>${esc(e.name)}</h1><p>${esc(e.muscles.join(', '))}</p>
   ${e.cam ? `<p>${camTag(e)}</p><p class="muted">${esc(TRACKERS[e.cam].view)}</p>` : `<p>${camTag(e)} <span class="muted">Log it by hand${e.load === 'time' ? ' or use the timer' : ''}.</span></p>`}
   <div class="row">${e.cam ? `<button data-act="tryex" data-id="${esc(e.id)}">${icon('cam')}Practice</button>` : ''}${!ui.from ? `<button data-act="add" data-id="${esc(e.id)}">Add to workout</button>` : ''}</div>
-  <ol>${e.how.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>${h.length ? `<h2>Your last times</h2><ul>${h.slice(0, 5).map((x) => `<li>${day(x.when)}: ${x.sets.map((s) => esc(setText(e, s))).join(', ')}</li>`).join('')}</ul>` : ''}
+  ${taught(e)}<ol>${e.how.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>${h.length ? `<h2>Your last times</h2><ul>${h.slice(0, 5).map((x) => `<li>${day(x.when)}: ${x.sets.map((s) => esc(setText(e, s))).join(', ')}</li>`).join('')}</ul>` : ''}
   <label class="check"><input type="checkbox" id="hide" data-id="${esc(e.id)}" ${hid ? 'checked' : ''}>Never suggest this one</label>`;
 }
 // The sets of one exercise: goal and what he did. The first plan stays visible, crossed out, when the coach changes a set.
 function setTable(e, it) {
   const L = repsOf(it), n = Math.max(it.sets, it.log.length), was = it.s0 || n, side = reps2(e) === 2 ? ' a side' : '', w = (x) => (e.load === 'time' || e.load === 'bw' ? '' : wText(e, x)), hasW = !!w(it.w);
   const row = (i) => { const s = it.log[i], b = it.base?.[i] ?? it.base?.at?.(-1), g = s ? s.aim ?? L[i] : L[i], cw = s ? s.w : it.w; if (i >= n) return `<tr class="off"><td>${i + 1}</td>${hasW ? '<td></td>' : ''}<td><s>${b ?? ''}</s></td><td>Not today</td></tr>`;
-    return `<tr class="${s ? 'did' : i === it.log.length ? 'cur' : ''}"><td>${i + 1}</td>${hasW ? `<td>${it.w0 != null && it.w0 !== cw ? old(e.load === 'band' ? BANDS[it.w0] : it.w0) : ''}${w(cw)}</td>` : ''}<td>${b != null && b !== g ? old(b) : ''}${g}${side}</td><td>${s ? `<b class="${s.r >= g ? 'good' : ''}">${s.r}</b><button class="quiet" data-act="undo" data-i="${i}" aria-label="Remove set ${i + 1}">${icon('close')}</button>` : i === it.log.length ? 'Now' : ''}</td></tr>`; };
+    return `<tr class="${s ? 'did' : i === it.log.length ? 'cur' : ''}"><td>${i + 1}</td>${hasW ? `<td>${it.w0 != null && it.w0 !== cw ? old(e.load === 'band' ? BANDS[it.w0] : it.w0) : ''}${w(cw)}</td>` : ''}<td>${b != null && b !== g ? old(b) : ''}${g}${side}</td><td>${s ? ` <button class="didb ${s.r >= g ? 'good' : ''}" data-act="editset" data-i="${i}" aria-label="Change set ${i + 1}">${s.r}</button><button class="quiet" data-act="undo" data-i="${i}" aria-label="Remove set ${i + 1}">${icon('close')}</button>` : i === it.log.length ? 'Now' : ''}</td></tr>`; };
   return `<table class="settab"><thead><tr><th>Set</th>${hasW ? '<th>Weight</th>' : ''}<th>${e.load === 'time' ? 'Goal, seconds' : 'Goal reps'}</th><th>You did</th></tr></thead><tbody>${Array.from({ length: Math.max(n, was) }, (_, i) => row(i)).join('')}</tbody></table>`;
 }
 const tempoLine = (t, order) => { const v = avgTempo(t), at = { lift: 0, hold: 1, lower: 2 }; return `<div class="tempo">${order.map((k) => `<div style="--c:${PHASE[k].c}"><b>${v[at[k]].toFixed(1)}s</b><span>${phaseName(k, order)}</span></div>`).join('')}</div>`; };
@@ -226,6 +250,34 @@ function weightStep(e, w, act, x = '') {
   if (e.load === 'bw' || e.load === 'time') return '';
   return `<div class="step"><button data-act="${act}" ${x} data-d="-1" aria-label="Lighter">−</button><b>${e.load === 'band' ? BANDS[w] || BANDS[0] : w + ' lb'}</b><button data-act="${act}" ${x} data-d="1" aria-label="Heavier">+</button><span class="muted">${e.load === 'db' ? 'in each hand' : e.load === 'band' ? 'band' : 'one dumbbell'}</span></div>`;
 }
+// A number he can step or type. act says what it changes; typed values go to TYPED[act].
+const num = (act, v, unit, label, x = '') => `<div class="step"><button data-act="${act}" ${x} data-d="-1" aria-label="Less: ${label}">−</button><input class="num" type="number" inputmode="decimal" min="0" data-num="${act}" ${x} value="${v}" aria-label="${label[0].toUpperCase()}${label.slice(1)}"><button data-act="${act}" ${x} data-d="1" aria-label="More: ${label}">+</button><span class="muted">${unit}</span></div>`;
+const unitOf = (e) => (e.load === 'time' ? 'seconds' : 'reps') + (reps2(e) === 2 ? ' each side' : '');
+const weightNum = (e, w, act, x = '') => (e.load === 'db' || e.load === 'db1' ? num(act, w, e.load === 'db' ? 'lb in each hand' : 'lb, one dumbbell', 'pounds', x) : weightStep(e, w, act, x));
+// What he really did in a set, open to change: the sets left follow it.
+const didBox = (e, it, i) => `<div class="card pad did"><h3>Set ${i + 1}: what you did</h3>${weightNum(e, it.log[i].w, 'dw', `data-i="${i}"`)}${num('dr', it.log[i].r, unitOf(e), e.load === 'time' ? 'seconds' : 'reps', `data-i="${i}"`)}${it.log[i].cam && e.load !== 'time' ? `<p class="muted">${it.log[i].clean} of ${it.log[i].r} with good form</p>` : ''}</div>`;
+
+// ---------- his own workout ----------
+const AREAS = [['chest', 'Chest', ['push']], ['back', 'Back', ['hpull', 'vpull']], ['shoulders', 'Shoulders', ['vpush', 'delt']], ['biceps', 'Biceps', ['curl']], ['triceps', 'Triceps', ['tri']], ['core', 'Core', ['core']], ['legs', 'Legs', ['squat', 'hinge', 'lunge', 'calf']], ['cardio', 'Cardio', ['cardio']]];
+const pickable = () => EXERCISES.filter((e) => e.pat !== 'warm' && allowed(e, P()) && e.eq.every((q) => P().eq[q]));
+const lastOwn = () => { const s = [...db.sessions].filter((x) => x.own).sort((a, b) => b.start - a.start)[0], items = s?.items.filter((i) => BY_ID[i.ex] && allowed(BY_ID[i.ex], P())); return items?.length ? { items } : null; };
+const ownItem = (id, sets = 3) => makeItem(BY_ID[id], db.sessions, P(), { sets });
+function pickList() {
+  const q = ui.bq.trim().toLowerCase(), all = pickable().filter((e) => !q || (e.name + ' ' + e.muscles.join(' ') + ' ' + PATTERNS[e.pat].label).toLowerCase().includes(q)), a = db.active, mine = (a ? a.items : db.own?.items || []).map((i) => i.ex);
+  return AREAS.filter((x) => !ui.area || x[0] === ui.area).map(([, t, pats]) => { const L = pats.flatMap((p) => all.filter((e) => e.pat === p)).sort((x, y) => (y.plan || 0) - (x.plan || 0)); return L.length ? `<h2 class="area">${t}</h2><div class="pick">${L.map((e) => { const k = mine.indexOf(e.id); return `<button data-act="pick" data-id="${esc(e.id)}" class="${k >= 0 ? 'on' : ''}" aria-pressed="${k >= 0}">${thumb(e)}<span class="grow"><b>${esc(e.name)}</b><span class="muted">${esc(['dumbbell', 'band', 'bar', 'bench'].filter((z) => e.eq.includes(z)).map((z) => ({ dumbbell: 'Dumbbells', band: 'Band', bar: 'Pull-up bar', bench: 'Bench' })[z]).join(', ') || 'Body weight')}${e.cam ? ', camera coach' : ''}</span></span><i class="no ${k >= 0 ? 'ok' : ''}">${k >= 0 ? (a ? '✓' : k + 1) : '+'}</i></button>`; }).join('')}</div>` : ''; }).join('') || '<p class="muted">Nothing found. Try another word.</p>';
+}
+const drawPicks = () => { $('picks').innerHTML = pickList(); const n = db.own?.items.length || 0, b = $('nextb'); if (b) { b.disabled = !n; b.textContent = n ? `Next: ${few(n, 'exercise')}` : 'Pick at least one'; } };
+const again0 = () => { commit(); const y = scrollY; render(); scrollTo(0, y); };
+const setReps = (it, v) => { const r = Math.max(1, Math.min(300, Math.round(v) || 1)); it.reps = Array(Math.max(1, it.sets)).fill(r); it.target = r; };
+
+// ---------- what he taught the coach ----------
+const cueName = (e, k) => (k === 'lock' ? TRACKERS[e.cam].lock : k === 'fast' ? 'Slow down.' : k === 'shrink' ? 'Reps are getting shorter.' : CUE_TEXT[k]?.say || k);
+function taught(e, named) {
+  const f = db.fit[e.id]; if (!f || !e.cam) return '';
+  return `<div class="card pad"><h3>${named ? esc(e.name) : 'What you taught the coach'}</h3><ul>${f.reach ? '<li>Your own full range counts here, even though it is shorter than usual.</li>' : ''}${(f.off || []).map((k) => `<li>I no longer say "${esc(cueName(e, k))}"</li>`).join('')}</ul><button data-act="unfit" data-id="${esc(e.id)}">Forget this</button></div>`;
+}
+const saveFit = (e, fit) => { if (fit) db.fit[e.id] = fit; else delete db.fit[e.id]; commit(); };
+
 const moveW = (e, w, d) => (e.load === 'band' ? Math.max(0, Math.min(BANDS.length - 1, w + d)) : stepWeight(w, d, P()));
 
 // ---------- the coach between sets ----------
@@ -234,7 +286,7 @@ const feelRow = (s) => `<p class="muted ask">How was that set?</p><div class="fe
 // What the coach changed and why, how it felt, and the next set, which he can always change himself.
 function coachBox(ch, it, next = true) {
   const e = BY_ID[it.ex], more = it.log.length < it.sets, s = it.log[it.log.length - 1];
-  return `${ch ? `<div class="coach ${ch.kind}"><p>${esc(ch.text)}</p><button class="quiet" data-act="keepit">Undo this</button></div>` : ''}${s ? feelRow(s) : ''}${next && more ? `<div class="step"><button data-act="aimr" data-d="-1" aria-label="Fewer next set">−</button><b>${aim(it)}</b><button data-act="aimr" data-d="1" aria-label="More next set">+</button><span class="muted">${e.load === 'time' ? 'seconds' : 'reps'} next set</span></div>${weightStep(e, it.w, cam?.live ? 'cam-w' : 'w')}` : ''}`;
+  return `${s && next ? didBox(e, it, it.log.length - 1) : ''}${ch ? `<div class="coach ${ch.kind}"><p>${esc(ch.text)}</p><button class="quiet" data-act="keepit">Undo this</button></div>` : ''}${s ? feelRow(s) : ''}${next && more ? `<div class="card pad"><h3>Next: set ${it.log.length + 1}</h3>${weightNum(e, it.w, cam?.live ? 'cam-w' : 'w')}${num('aimr', aim(it), unitOf(e), 'reps next set')}</div>` : ''}`;
 }
 const refresh = () => { if (cam?.live && cam.phase === 'rest') panel(); else if (cam?.resting) restPanel(); if (!cam) render(); };
 // A set was logged by hand or by the timer: decide, say it, rest.
@@ -249,9 +301,30 @@ function rejudge(edit, quiet) {
 }
 
 // ---------- taps ----------
-const item = () => db.active.items[db.active.cur];
+const item = () => db.active.items[db.active.cur], onIt = () => (cam?.mode === 'practice' ? cam.item : item());
 const ACT = {
   go: (d) => { ui.ex = null; ui.from = ''; ui.week = 0; db.wrap = false; go(d.v); },
+  own: () => { ui.ex = null; ui.from = ''; ui.bq = ''; ui.area = ''; go('build'); },
+  area: (d) => { ui.area = d.k; render(); }, ownset: () => go('setup'),
+  pick: (d) => {
+    const a = db.active; if (a) { const k = a.items.findIndex((i) => i.ex === d.id); if (k < 0) { a.items.push({ ...ownItem(d.id), s0: 3, log: [] }); toast('Added to the end.'); } else if (k > a.cur && !a.items[k].log.length) a.items.splice(k, 1); else toast('That one is already in this workout.'); commit(); return drawPicks(); }
+    const L = (db.own ??= { warm: false, items: [] }).items, k = L.findIndex((i) => i.ex === d.id); if (k < 0) L.push(ownItem(d.id)); else L.splice(k, 1); if (!L.length) db.own = null; commit(); drawPicks();
+  },
+  ownlast: () => { const l = lastOwn(); if (!l) return; db.own = { warm: false, items: l.items.map((i) => ownItem(i.ex, i.sets.length)) }; go('setup'); },
+  ownup: (d) => { const L = db.own.items, i = +d.i; [L[i - 1], L[i]] = [L[i], L[i - 1]]; again0(); },
+  owndrop: (d) => { db.own.items.splice(d.i, 1); if (!db.own.items.length) { db.own = null; return go('build'); } again0(); },
+  os: (d) => { const it = db.own.items[d.i], r = it.reps[0]; it.sets = Math.max(1, Math.min(10, it.sets + +d.d)); setReps(it, r); again0(); },
+  or: (d) => { const it = db.own.items[d.i]; setReps(it, it.reps[0] + +d.d * (BY_ID[it.ex].load === 'time' ? 5 : 1)); again0(); },
+  ow: (d) => { const it = db.own.items[d.i]; it.w = moveW(BY_ID[it.ex], it.w, +d.d); again0(); },
+  ownstart: () => {
+    unlock(); const o = db.own; if (db.active || !o?.items.length) return; for (const it of o.items) setReps(it, it.reps[0]);
+    db.active = { start: Date.now(), minutes: minutesOf({ warm: o.warm, items: o.items }), warm: o.warm, rir: 2, own: 1, name: 'Your own workout', change: null, items: o.items.map(({ from, note, ...i }) => ({ ...i, base: [...i.reps], w0: i.w, s0: i.sets, log: [] })), cur: 0 }; db.own = null; go('workout'); loadPose().catch(() => {});
+  },
+  editset: (d) => { ui.edit = ui.edit === +d.i ? -1 : +d.i; render(); },
+  dr: (d) => { const it = onIt(); TYPED.dr(d, Math.max(0, it.log[d.i].r + +d.d * (BY_ID[it.ex].load === 'time' ? 5 : 1))); }, dw: (d) => { const it = onIt(); TYPED.dw(d, moveW(BY_ID[it.ex], it.log[d.i].w, +d.d)); },
+  unfit: (d) => { delete db.fit[d.id]; again0(); toast('Forgotten. The coach is back to normal here.'); },
+  'cam-wrong': (d) => wrong(d.k), 'cam-unwrong': () => unwrong(), 'cam-notfix': (d) => wrongAfter(d.k),
+  listentest: async () => { unlock(); const o = $('listenout'); o.textContent = 'Listening. Say: that counted.'; const r = await listen(7000); if (!$('listenout')) return; $('listenout').textContent = r.ok ? `Heard "${r.heard}". That works.` : r.error ? voiceError(r.error) : r.heard ? `Heard "${r.heard}", which I don't take as an answer. Try "that counted".` : 'I heard nothing. Try again a little louder.'; },
   min: (d) => { db.minutes = Math.max(10, Math.min(90, cleanMinutes() + +d.d)); drawToday(); },
   open: (d) => { ui.open = ui.open === +d.i ? -1 : +d.i; $('planList').innerHTML = planList(db.plan); },
   peek: (d) => { ui.from = db.view; ui.y = scrollY; ui.ex = d.id; db.view = 'library'; commit(); render(); scrollTo(0, 0); },
@@ -283,15 +356,15 @@ const ACT = {
   w: (d) => { const it = item(); it.w = moveW(BY_ID[it.ex], it.w, +d.d); commit(); render(); if (cam?.resting) restPanel(); },
   hand: (d) => { const it = item(), st = BY_ID[it.ex].load === 'time' ? 5 : 1; it.hand = Math.max(0, (it.hand ?? aim(it)) + st * +d.d); commit(); render(); },
   logset: () => { unlock(); const it = item(), r = it.hand ?? aim(it); if (!r) return toast('Enter at least 1.'); it.log.push({ w: it.w, r }); delete it.hand; afterLog(); },
-  undo: (d) => { item().log.splice(d.i, 1); db.active.change = null; commit(); render(); },
-  prev: () => { db.active.cur--; go('workout'); }, next: () => { const it = item(); if (!it.log.length) it.skip = 1; db.active.cur++; go('workout'); },
+  undo: (d) => { ui.edit = -1; item().log.splice(d.i, 1); db.active.change = null; commit(); render(); },
+  prev: () => { ui.edit = -1; db.active.cur--; go('workout'); }, next: () => { const it = item(); if (!it.log.length) it.skip = 1; ui.edit = -1; db.active.cur++; go('workout'); },
   finish: (d) => { const a = db.active, none = !a.items.some((i) => i.log.length); if (none || (!d?.sure && leftText(a))) { ui.confirm = none ? 'finish' : 'early'; render(); $('ask')?.scrollIntoView?.({ block: 'center' }); return; } finish(); },
   discard: () => { db.active = null; go('today'); }, unconfirm: () => { ui.confirm = ''; render(); },
   feel: (d) => rejudge((x) => { if (x.feel === d.v) delete x.feel; else x.feel = d.v; }),
   keepit: () => { const a = db.active; if (!a.change?.undo) return; undo(a, a.change); a.change = null; if (cam?.item) cam.item = a.items[a.cur]; commit(); toast('Back to the plan. I leave this exercise as it is.'); refresh(); },
   aimr: (d) => { const it = item(), k = it.log.length, e = BY_ID[it.ex], v = Math.max(1, aim(it) + +d.d * (e.load === 'time' ? 5 : 1)); it.reps = Array.from({ length: Math.max(it.sets, k + 1) }, (_, i) => (i < k ? it.log[i].aim ?? it.log[i].r : v)); it.target = v; commit(); refresh(); },
   timer: () => { unlock(); timerSet(); },
-  cam: () => { unlock(); openCam({ mode: 'workout' }); },
+  cam: () => { unlock(); const it = item(); if (it.hand) { it.reps = Array.from({ length: Math.max(it.sets, it.log.length + 1) }, (_, i) => (i === it.log.length ? it.hand : it.log[i]?.aim ?? it.reps?.[i] ?? it.reps?.at(-1) ?? it.target)); delete it.hand; commit(); } ui.edit = -1; openCam({ mode: 'workout' }); },
   tryex: (d) => { unlock(); openCam({ mode: 'practice', ex: d.id }); },
   ex: (d) => { ui.ex = d.id; render(); scrollTo(0, 0); }, exback: () => { const v = ui.from, y = ui.y; ui.ex = null; ui.from = ''; if (v) { db.view = v; commit(); } render(); if (v) scrollTo(0, y || 0); },
   askdel: (d) => { ui.confirm = d.id; render(); },
@@ -310,17 +383,34 @@ const ACT = {
   'cam-close': () => closeCam(), 'cam-end': () => endSet(), 'cam-now': () => { cam.until = 0; }, 'cam-more': () => { cam.until += 30000; },
   'cam-flip': () => { P().facing = P().facing === 'user' ? 'environment' : 'user'; commit(); startStream(); },
   'cam-mute': (d, b) => { P().voice = !P().voice; if (!P().voice) hush(); commit(); b.innerHTML = icon(P().voice ? 'voice' : 'mute'); b.setAttribute('aria-label', P().voice ? 'Mute voice' : 'Turn voice on'); },
-  'cam-r': (d) => { const fix = (s) => { s.r = Math.max(0, s.r + +d.d); s.clean = Math.min(s.clean, s.r); }; if (cam.mode === 'workout') return rejudge(fix, true); fix(cam.item.log[cam.item.log.length - 1]); panel(); },
   'cam-w': (d) => { cam.item.w = moveW(cam.e, cam.item.w, +d.d); commit(); panel(); },
   'cam-rep': (d) => { const R = cam.replay; if (R?.times[d.i]) { R.t = R.times[d.i].t0; R.hold = 0; } },
   'cam-again': () => countdown(), 'cam-retry': () => begin(),
 };
+// Typed numbers. Each gets the button's data and the new value.
+const pounds = (v, was) => (v > 0 && v < 400 ? Math.round(v * 2) / 2 : was), whole = (v, was, lo = 1) => (v >= lo && v <= 300 ? Math.round(v) : was);
+const TYPED = {
+  w: (d, v) => { const it = item(); it.w = pounds(v, it.w); commit(); render(); if (cam?.resting) restPanel(); }, hand: (d, v) => { const it = item(); it.hand = whole(v, aim(it), 0); commit(); render(); },
+  os: (d, v) => { const it = db.own.items[d.i], r = it.reps[0]; it.sets = Math.min(10, whole(v, it.sets)); setReps(it, r); again0(); }, or: (d, v) => { const it = db.own.items[d.i]; setReps(it, whole(v, it.reps[0])); again0(); }, ow: (d, v) => { const it = db.own.items[d.i]; it.w = pounds(v, it.w); again0(); },
+  aimr: (d, v) => ACT.aimr({ d: (whole(v, aim(item())) - aim(item())) / (BY_ID[item().ex].load === 'time' ? 5 : 1) }), 'cam-w': (d, v) => { cam.item.w = pounds(v, cam.item.w); commit(); panel(); },
+  // What he did in a set. The last one decides the sets left again; an earlier one is only put right.
+  dr: (d, v) => fixSet(+d.i, (s) => { s.r = whole(v, s.r, 0); if (s.cam) s.clean = Math.min(s.clean, s.r); }), dw: (d, v) => fixSet(+d.i, (s) => { s.w = BY_ID[onIt().ex].load === 'band' ? v : pounds(v, s.w); }),
+};
+function fixSet(i, edit) {
+  if (cam?.mode === 'practice') { edit(cam.item.log[i]); return panel(); } const it = item();
+  if (i === it.log.length - 1) { ui.edit = ui.edit >= 0 ? i : -1; return rejudge(edit, true); } edit(it.log[i]); commit(); refresh();
+}
+document.addEventListener('change', (ev) => { const n = ev.target.dataset?.num, v = parseFloat(ev.target.value); if (n && TYPED[n]) TYPED[n](ev.target.dataset, Number.isFinite(v) ? v : -1); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && ev.target.dataset?.num) ev.target.blur(); });
 document.addEventListener('click', (ev) => { const b = ev.target.closest('[data-act]'); if (b) ACT[b.dataset.act]?.(b.dataset, b); });
 document.addEventListener('input', (ev) => {
   const { id, value, checked, dataset } = ev.target, p = P();
   if (['ft', 'in', 'lb', 'weights', 'facing', 'exp'].includes(id)) p[id] = value;
   else if (id === 'ready') p.ready = +value;
   else if (['voice', 'sound', 'count', 'legs'].includes(id)) p[id] = checked;
+  else if (id === 'listen') { p.listen = checked; commit(); const y = scrollY; render(); scrollTo(0, y); return; }
+  else if (id === 'ownwarm') { if (db.own) db.own.warm = checked; }
+  else if (id === 'bq') { ui.bq = value; drawPicks(); return; }
   else if (id.startsWith('eq-')) p.eq[id.slice(3)] = checked;
   else if (id === 'hide') p.hide = checked ? [...new Set([...p.hide, dataset.id])] : p.hide.filter((x) => x !== dataset.id);
   else if (id === 'pat' || id === 'eq') { ui[id] = value; return render(); }
@@ -329,22 +419,22 @@ document.addEventListener('input', (ev) => {
   else return;
   commit();
 });
-const backup = () => JSON.stringify({ app: 'workout-coach', profile: db.profile, sessions: db.sessions, program: db.program, minutes: db.minutes });
+const backup = () => JSON.stringify({ app: 'workout-coach', profile: db.profile, sessions: db.sessions, program: db.program, minutes: db.minutes, fit: db.fit });
 function restore(text) {
   let d; try { d = JSON.parse(text); if (!Array.isArray(d.sessions)) throw 0; } catch { return toast('That does not look like a copy from this app.'); }
   const c = clean({ v: 3, ...d }), have = new Set(db.sessions.map((s) => s.id)), add = c.sessions.filter((s) => !have.has(s.id)), fresh = !db.sessions.length;
-  db.sessions.push(...add); if (!+P().lb && +c.profile.lb) db.profile = c.profile; if (fresh && d.program) { db.program = c.program; if (+d.minutes) db.minutes = +d.minutes; }
+  db.sessions.push(...add); if (!+P().lb && +c.profile.lb) db.profile = c.profile; db.fit = { ...c.fit, ...db.fit }; if (fresh && d.program) { db.program = c.program; if (+d.minutes) db.minutes = +d.minutes; }
   commit(); render(); toast(add.length ? `Brought back ${add.length} workout${add.length === 1 ? '' : 's'}.` : 'Your profile is here. There were no new workouts to bring back.');
 }
 let downloads = null; window.claude?.use?.('downloads').then((d) => { downloads = d; if (d && $('dl')) $('dl').hidden = false; }).catch(() => {});
 
 // Under a third of the sets done: it is saved, but this workout stays next.
-const isPart = (a) => a.items.reduce((n, i) => n + i.log.length, 0) * 3 < a.items.reduce((n, i) => n + (i.s0 || i.sets), 0);
-function leftText(a) { const m = missed(a), k = a.items.reduce((n, i) => n + (i.skip ? 0 : Math.max(0, i.sets - i.log.length)), 0); if (!k) return ''; return isPart(a) ? 'What you did is saved, and this workout stays next.' : m.length ? `${m.map((x) => BY_ID[x.ex].name).slice(0, 2).join(' and ').replace(/ and (.)/, (q, c) => ` and ${c.toLowerCase()}`)} will move into your next workout.` : 'What you did is saved.'; }
+const isPart = (a) => !a.own && a.items.reduce((n, i) => n + i.log.length, 0) * 3 < a.items.reduce((n, i) => n + (i.s0 || i.sets), 0);
+function leftText(a) { const m = missed(a), k = a.items.reduce((n, i) => n + (i.skip ? 0 : Math.max(0, i.sets - i.log.length)), 0); if (!k) return ''; return a.own ? 'What you did is saved.' : isPart(a) ? 'What you did is saved, and this workout stays next.' : m.length ? `${m.map((x) => BY_ID[x.ex].name).slice(0, 2).join(' and ').replace(/ and (.)/, (q, c) => ` and ${c.toLowerCase()}`)} will move into your next workout.` : 'What you did is saved.'; }
 function finish() {
-  const a = db.active, id = String(a.start), part = isPart(a), miss = part ? [] : missed(a);
-  db.program.start ??= a.start;
-  db.sessions.push({ id, start: a.start, end: Date.now(), minutes: a.minutes, ...(Number.isInteger(a.n) ? { n: a.n, name: a.name } : {}), ...(part ? { part: 1 } : {}), ...(miss.length ? { miss } : {}), items: a.items.map((i) => ({ ex: i.ex, sets: i.log.filter((s) => s.r > 0) })).filter((i) => i.sets.length) });
+  const a = db.active, id = String(a.start), part = isPart(a), miss = part || a.own ? [] : missed(a);
+  if (!a.own) db.program.start ??= a.start;
+  db.sessions.push({ id, start: a.start, end: Date.now(), minutes: a.minutes, ...(a.own ? { own: 1 } : Number.isInteger(a.n) ? { n: a.n, name: a.name } : {}), ...(part ? { part: 1 } : {}), ...(miss.length ? { miss } : {}), items: a.items.map((i) => ({ ex: i.ex, sets: i.log.filter((s) => s.r > 0) })).filter((i) => i.sets.length) });
   db.active = null; db.lastDone = id; ui.confirm = ''; db.wrap = planState(db.sessions, db.program).over; if (db.wrap) db.program.start = Date.now();
   ding('done'); talk(part ? 'Saved.' : 'Workout saved. Nice work.'); go('summary');
 }
@@ -363,7 +453,7 @@ function openPanel(o) {
 }
 function closeCam() {
   if (!cam) return;
-  cam.stream?.getTracks().forEach((t) => t.stop()); $('video').srcObject = null; dropReplay(cam); cam = null; hush(); wake?.release?.().catch(() => {}); wake = null;
+  cam.stream?.getTracks().forEach((t) => t.stop()); $('video').srcObject = null; dropReplay(cam); cam = null; stopListening(); hush(); wake?.release?.().catch(() => {}); wake = null;
   $('cam').hidden = true; render();
 }
 // Counts down on screen; `at` runs on each whole second left. Resolves false if the screen was closed.
@@ -443,11 +533,34 @@ async function countdown() {
 }
 function startCoach() {
   const { e, item: it } = cam, both = reps2(e) === 2;
-  cam.coach = new Coach(e.cam, { target: e.load === 'time' ? aim(it) : aim(it) * reps2(e), heightIn: inches(), switchAt: e.side ? aim(it) : 0, perSide: both });
-  if (e.noflare) cam.coach.t = { ...cam.coach.t, cues: cam.coach.t.cues.filter((c) => c !== 'flare') };
+  cam.coach = new Coach(e.cam, { target: e.load === 'time' ? aim(it) : aim(it) * reps2(e), heightIn: inches(), switchAt: e.side ? aim(it) : 0, perSide: both, fit: db.fit[e.id] }); cam.coach.t = trackerFor(e); cam.fix = cam.done = null; cam.asked = 0;
   cam.phase = 'live'; cam.saidStatus = 0; msg('');
   cam.frames = []; cam.shown = '';
-  $('camPanel').innerHTML = `${cam.coach.t.hold ? '' : graphBox(cam.coach)}<div class="row">${btn('cam-end', 'End set', 'main')}${tools()}</div>`; $('camPhase').hidden = !!cam.coach.t.hold;
+  $('camPanel').innerHTML = `<div id="fixbox"></div>${cam.coach.t.hold ? '' : graphBox(cam.coach)}<div class="row foot">${btn('cam-end', 'End set', 'main')}${tools()}</div>`; $('camPhase').hidden = !!cam.coach.t.hold; fixBox();
+}
+
+// ---------- telling the coach it is wrong, during the set ----------
+// One big button for the last thing it corrected. Hands full: hold the rep still for 2 seconds, or answer by voice if he turned that on.
+function fixBox() {
+  const b = $('fixbox'), f = cam?.fix, d = cam?.done; if (!b) return; const hold = cam.coach.t.hold, was = d ? `<div class="coach up"><p>${esc(d.text)}</p><button class="quiet" data-act="cam-unwrong">Undo</button></div>` : '';
+  b.innerHTML = !f ? was || `<p class="muted fixhint">If I correct you and I'm wrong, tell me. A button shows up here.</p>`
+    : `<button class="main wrongb" data-act="cam-wrong" data-k="${f.key}">${f.key === 'short' ? 'That rep counted' : `That's wrong<small>Stop saying "${esc(f.text)}"</small>`}</button><p class="muted fixhint">${f.key === 'short' && !hold ? `Hands full? Hold your next rep still for 2 seconds${P().listen ? ', or say "that counted"' : ''}.` : P().listen ? 'Or say "that\'s wrong".' : ''}</p>${was}`;
+}
+function wrong(k) { const me = cam; if (!me?.coach || me.phase !== 'live') return; stopListening(); const ev = me.coach.wrong(k); if (!ev.length) { me.fix = null; return fixBox(); } onEvents(ev, performance.now()); }
+function unwrong() { const me = cam, f = me?.done; if (!f) return; me.coach.unteach(f.before); me.done = null; saveFit(me.e, me.coach.fit); $('camReps').textContent = me.coach.reps; me.fix = null; fixBox(); toast('Back to how I judged it before.'); }
+const voiceError = (e) => ({ 'not-allowed': 'Chrome has no permission for the microphone. Allow it in the app\'s permissions, then try again.', 'service-not-allowed': 'This browser does not allow voice answers.', network: 'No connection, so I could not understand you.', none: 'This browser cannot do this.' })[e] || 'Listening did not start. Try again.';
+// Listens for a few seconds once the coach has finished its own sentence.
+async function askVoice(me) {
+  if (!P().listen || me.asked >= 4) return; const turn = (me.turn = (me.turn || 0) + 1), fix = me.fix, mine = () => cam === me && me.phase === 'live' && me.turn === turn && me.fix === fix; stopListening();
+  await new Promise((r) => setTimeout(r, 400)); for (let i = 0; i < 50 && mine() && window.speechSynthesis?.speaking; i++) await new Promise((r) => setTimeout(r, 100));
+  if (!mine()) return; me.asked++; const r = await listen(6000); if (!mine()) return; if (r.ok) wrong(fix.key); else if (r.error === 'not-allowed' || r.error === 'service-not-allowed') { me.asked = 9; toast(voiceError(r.error)); }
+}
+// The same between sets, for anything on the "fix next set" list.
+function wrongAfter(k) {
+  const me = cam, c = me?.coach; if (!c || me.phase !== 'rest') return; const ev = c.wrong(k)[0]; if (!ev) return; saveFit(me.e, c.fit); const r = { type: 'end', ...c.summary() };
+  if (me.nothing) { if (r.reps) return setDone(r); me.probs = problems(me.e.cam, r.faults).slice(0, 4); return panel(); }
+  me.probs = problems(me.e.cam, r.faults).slice(0, 4); if (me.replay) startReplay(me); const two = reps2(me.e) === 2 && me.e.load !== 'time' ? 2 : 1, fix = (s) => { s.r += Math.round(ev.added / two); s.clean = Math.min(s.r, Math.round(r.clean / two)); s.faults = r.faults; if (r.tempo?.length) s.tempo = r.tempo; };
+  toast(ev.added ? `Counted ${few(ev.added, 'more rep')}.` : "OK, I won't say that here again."); if (me.mode === 'workout') return rejudge(fix, true); fix(me.item.log.at(-1)); panel();
 }
 let cueT; function cueText(t, fix) { const el = $('camCue'); el.textContent = ''; el.className = fix ? 'fix' : ''; $('stage').classList.toggle('fix', !!fix && !!t); clearTimeout(cueT); if (t) { const s = document.createElement('span'); s.textContent = t; el.append(s); cueT = setTimeout(() => cueText(''), fix ? 3600 : 2200); } }
 
@@ -536,7 +649,12 @@ function onEvents(evs, now) {
     if (ev.type === 'ready') { ding('go'); talk('Go.'); }
     if (ev.type === 'rep') { $('camReps').textContent = ev.n; ding('rep'); if (P().count && !evs.some((x) => x.type === 'cue')) talk(String(ev.n)); }
     if (ev.type === 'second') $('camReps').textContent = ev.n;
-    if (ev.type === 'cue') { const fix = !['good', 'two', 'target', 'ten', 'switch'].includes(ev.key); cueText(ev.text, fix); talk(ev.text); if (fix) { ding('bad'); me.flash = now + 1200; } }
+    if (ev.type === 'cue') { const fix = !['good', 'two', 'target', 'ten', 'switch'].includes(ev.key); cueText(ev.text, fix); talk(ev.text); if (fix) { ding('bad'); me.flash = now + 1200; me.fix = { key: ev.key, text: ev.text }; fixBox(); askVoice(me); } }
+    if (ev.type === 'hint') talk("If that's as far as you can go, hold the next one still for two seconds.", { queue: true });
+    if (ev.type === 'fixed') {
+      saveFit(me.e, me.coach.fit); $('camReps').textContent = me.coach.reps; ding('go'); const t = ev.key !== 'short' ? "OK. I won't say that here again." : ev.added ? `Got it. ${ev.added === 1 ? 'That one counts' : `Those ${ev.added} count`}. ${ev.blurry ? 'I can barely see this move from here, so turn a little.' : "That's your full range now."}` : "Got it. That's your full range now.";
+      me.fix = null; me.done = { text: t, before: me.done?.before || ev.before }; fixBox(); cueText('Got it'); talk(t);
+    }
     if (ev.type === 'end') return setDone(ev);
   }
   const s = me.coach.status; msg(s || '');
@@ -546,7 +664,7 @@ function onEvents(evs, now) {
 const endSet = () => { if (cam?.coach && cam.phase === 'live') { const [ev] = cam.coach.stop(); if (ev) setDone(ev); } };
 
 async function setDone(r) {
-  const me = cam, { e, item: it, mode } = me; me.phase = 'rest'; msg(''); cueText('');
+  const me = cam, { e, item: it, mode } = me; me.phase = 'rest'; stopListening(); msg(''); cueText('');
   const n = reps2(e) === 2 && e.load !== 'time' ? Math.round(r.reps / 2) : r.reps, tip = tipFor(e.cam, r.faults, r.reps);
   me.tip = tip; me.travel = r.travel; me.probs = problems(e.cam, r.faults).slice(0, 4); me.saw = r.saw;
   // Lowering should take about two seconds; that is where a lot of the muscle work is.
@@ -567,12 +685,12 @@ async function setDone(r) {
 }
 function panel() {
   const { e, item: it, mode, travel, nothing, probs = [], saw, slow, coach: c } = cam, s = it.log[it.log.length - 1], unit = e.load === 'time' ? 'seconds' : 'reps' + (reps2(e) === 2 ? ' each side' : '');
-  const fixes = probs.length || slow ? `<div class="fixes"><h3>Fix next set</h3><ul>${probs.map((x) => `<li>${esc(x.text)}</li>`).join('')}${slow ? `<li>${esc(slow)}</li>` : ''}</ul></div>` : '';
+  const fixes = probs.length || slow ? `<div class="fixes"><h3>Fix next set</h3><ul>${probs.map((x) => `<li>${esc(x.text)}<button class="quiet" data-act="cam-notfix" data-k="${x.k}">That's wrong</button></li>`).join('')}${slow ? `<li>${esc(slow)}</li>` : ''}</ul></div>` : '';
   const g = cam.replay ? `${graphBox(c)}` : '', last = cam.finishing, rest = mode !== 'practice' && !nothing;
   const go = nothing ? btn('cam-again', 'Try this set again', 'main') : mode === 'practice' ? btn('cam-again', 'Do another set', 'main') : cam.over ? btn('cam-close', 'See my workout', 'main') : `${btn('cam-now', last ? 'Next exercise' : 'Skip rest', 'main')}${btn('cam-more', '+30s')}`;
   const top = cam.over || !rest ? '' : `<div class="restbar"><b id="left"></b><span>${last ? 'until the next exercise' : 'rest'}</span></div>`;
-  $('camPanel').innerHTML = `${top}${rest ? coachBox(db.active?.change, it) : ''}${nothing ? `<h3>No reps counted</h3>${fixes || `<p>${esc(TRACKERS[e.cam].view)} Good light helps.</p>`}` : fixes || (e.load === 'time' ? '' : '<p class="good">I didn\'t see a form problem.</p>')}${g}
-    ${nothing ? '' : `<div class="step">${btn('cam-r', '−', '', 'data-d="-1" aria-label="Fewer"')}<b>${s.r}</b>${btn('cam-r', '+', '', 'data-d="1" aria-label="More"')}<span class="muted">${unit}${e.load !== 'time' ? `, ${s.clean} clean` : ''}</span></div>`}
+  $('camPanel').innerHTML = `${top}${rest ? coachBox(db.active?.change, it, !last) : ''}${nothing ? `<h3>No reps counted</h3>${fixes || `<p>${esc(TRACKERS[e.cam].view)} Good light helps.</p>`}` : fixes || (e.load === 'time' ? '' : '<p class="good">I didn\'t see a form problem.</p>')}${g}
+    ${nothing || (mode !== 'practice' && !last) ? '' : didBox(e, it, it.log.length - 1)}
     <p class="muted">${saw ? `Measured: ${esc(saw)}${travel ? `, moving about ${Math.round(travel)} inches` : ''}. ` : ''}I can't judge ${esc(TRACKERS[e.cam].blind)}.</p><div class="row foot">${go}</div>`;
   if (cam.replay) { $('reprows').innerHTML = repRows(c, cam.replay.times, true, cam.replay.k); }
 }

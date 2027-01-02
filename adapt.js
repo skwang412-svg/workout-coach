@@ -28,7 +28,8 @@ export function afterSet(active, profile, now = Date.now(), sessions = []) {
   if (s.aim == null) s.aim = it.reps?.[i] ?? it.target;
   if (!it.first) { s.t = it.base?.[Math.min(i, it.base.length - 1)] ?? s.aim; if ((loaded(e) || isBand(e)) && it.w0 !== s.w) s.tw = it.w0; }
   const n = it.sets - it.log.length; if (n <= 0 || it.hold) return null;
-  const before = keep(active.items), T = s.aim, R = s.r, q = readSet(e, s, rir), lo = e.lo, plan = Array.from({ length: n }, (_, k) => it.reps?.[i + 1 + k] ?? it.reps?.[it.reps.length - 1] ?? it.target);
+  const own = active.own, before = keep(active.items), T = s.aim, R = s.r, q = readSet(e, s, rir), lo = own ? Math.min(e.lo, T) : e.lo, // his own workout: his numbers set the floor
+    plan = Array.from({ length: n }, (_, k) => it.reps?.[i + 1 + k] ?? it.reps?.[it.reps.length - 1] ?? it.target);
   const set = (list, o = {}) => { it.reps = [...it.log.map((x) => x.aim), ...list]; it.target = it.reps[it.log.length]; if (o.w != null) it.w = o.w; if (o.rest) it.pause = Math.min(150, it.rest + REST); };
   const fall = (top, floor = lo) => plan.map((p, k) => Math.max(Math.min(floor, top), Math.min(p, top - Math.floor(k / 2))));
   const done = (kind, text, say) => ({ kind, text, say: say || text, undo: before, at: it.log.length });
@@ -49,7 +50,7 @@ export function afterSet(active, profile, now = Date.now(), sessions = []) {
 
   if (short) {
     // Two short sets and still far off: stop here, there is nothing more to gain today.
-    if (it.dropped && R < lo && n >= 1 && it.log.length >= 3) { it.sets = it.log.length; return done('down', `That's enough of this one. ${R} still counts, and we move on.`); }
+    if (!own && it.dropped && R < lo && n >= 1 && it.log.length >= 3) { it.sets = it.log.length; return done('down', `That's enough of this one. ${R} still counts, and we move on.`); }
     if (loaded(e) || isBand(e)) {
       if (R < lo) {
         let w = s.w, x = lo; if (isBand(e)) { w = down(e, w, profile); } else { const max = s.w * (1 + Math.max(1, R) / 30); for (let g = 0; g < 12; g++) { const d = down(e, w, profile); if (d >= w) break; w = d; x = Math.floor(30 * (max / w - 1)) - 2; if (x >= lo) break; } x = clamp(x, lo, Math.max(lo, Math.min(e.hi, plan[0]))); }
@@ -58,7 +59,7 @@ export function afterSet(active, profile, now = Date.now(), sessions = []) {
       const x = Math.max(1, Math.min(plan[0], R - (q.slowed || s.feel === 'hard' || miss > 1 ? 1 : 0))); set(fall(Math.max(R < lo ? 1 : lo, x), Math.min(lo, x)), { rest: 1 });
       return done('down', `${R} still counts. Same weight, aim for ${it.target}, with 30 seconds more rest.`);
     }
-    const swap = (EASIER[e.id] || []).map((id) => BY_ID[id]).find((x) => x && owned(x, profile) && allowed(x, profile) && !(profile.hide || []).includes(x.id) && !active.items.some((y, k) => k !== active.cur && y.ex === x.id));
+    const swap = (own ? [] : EASIER[e.id] || []).map((id) => BY_ID[id]).find((x) => x && owned(x, profile) && allowed(x, profile) && !(profile.hide || []).includes(x.id) && !active.items.some((y, k) => k !== active.cur && y.ex === x.id));
     if (swap && (R < lo || miss > 1)) {
       const m = makeItem(swap, sessions, profile, { sets: n, rest: it.rest, now }); it.sets = it.log.length; m.note = `Easier than ${e.name.toLowerCase()}, so you can finish your sets.`; active.items.splice(active.cur + 1, 0, m);
       return done('down', `${R} still counts. Finish with ${swap.name.toLowerCase()}${loaded(swap) ? `, ${m.w} lb` : ''}, for ${aim(m)}.`);
@@ -80,13 +81,16 @@ export function afterSet(active, profile, now = Date.now(), sessions = []) {
     const x = Math.max(Math.min(lo, plan[0]), Math.min(plan[0], R - 1)), same = x === plan[0]; set(fall(x), { rest: 1 });
     return done('down', `${s.feel === 'hard' ? 'You got all of them.' : 'Your last reps slowed down a lot.'} ${same ? `Stay at ${x}` : `Aim for ${x}`} next, with 30 seconds more rest.`);
   }
+  // In his own workout the sets left always follow what he just did.
+  const wasW = it.log[i - 1]?.w ?? it.w0, moved = (loaded(e) || isBand(e)) && s.w !== wasW;
+  if (own && (moved || plan.some((x) => x !== R))) { set(plan.map(() => R)); return done('up', `${n === 1 ? 'Last set' : `The other ${n} sets`}: ${R} reps${loaded(e) || isBand(e) ? ` at ${wt(e, s.w)}` : ''}, like this one.`); }
   return null;
 }
 
 // He tapped how the last set felt, or fixed the rep count: take back the first decision and decide again.
 export function again(active, change, edit, profile, now, sessions) {
   if (change?.undo) { active.items = keep(change.undo); if (change.fresh) delete active.tough; }
-  const it = active.items[active.cur], s = it.log[it.log.length - 1]; if (!s) return null; edit(s); it.hold = 0; return judge(active, profile, now, sessions);
+  const it = active.items[active.cur], s = it.log[it.log.length - 1]; if (!s) return null; const w = s.w; edit(s); if (s.w !== w) it.w = s.w; it.hold = 0; return judge(active, profile, now, sessions);
 }
 export const feel = (active, change, how, profile, now, sessions) => again(active, change, (s) => { s.feel = how; }, profile, now, sessions);
 // He wants it back the way it was: restore it, and leave this exercise alone from now on.
@@ -101,6 +105,7 @@ const share = (it) => gotShare(it.log || it.sets);
 
 // After an exercise: carry what it showed into the ones still to come, inside the minutes he set.
 export function afterExercise(active, profile, now = Date.now()) {
+  if (active.own) return null; // he picked these himself, so nothing is cut or moved
   const A = active.items, it = A[active.cur], got = share(it), out = [], before = keep(A), rest = A.slice(active.cur + 1).filter((x) => !x.log.length), nm = (m) => MUSCLES[m].name.toLowerCase();
   const finished = A.slice(0, active.cur + 1).filter((x) => x.log.length).map(share).filter((x) => x != null), bad = finished.filter((x) => x < 0.8).length;
   if (rest.length && !active.tough && bad >= 2 && bad >= finished.length * 0.6) {

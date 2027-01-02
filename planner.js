@@ -159,7 +159,7 @@ export function gotShare(sets) {
 export function lastTime(sessions, now = Date.now()) {
   const L = [...sessions].filter((x) => x.start <= now).sort((a, b) => b.start - a.start), seen = {}, tough = {};
   for (const x of L) { if (now - x.start > 10 * DAY) break; const here = {}; for (const it of x.items) { const g = gotShare(it.sets); for (const [m, f] of Object.entries(hits(it.ex))) if (f === 1 && !(m in seen)) (here[m] ||= []).push(g); } for (const [m, a] of Object.entries(here)) { seen[m] = 1; const g = a.filter((v) => v != null); if (g.length && Math.min(...g) < 0.8) tough[m] = x.start; } }
-  return { tough, miss: L[0] && now - L[0].start < 10 * DAY ? L[0].miss || [] : [] };
+  const P = L.find((x) => !x.own); return { tough, miss: P && now - P.start < 10 * DAY ? P.miss || [] : [] }; // his own workouts in between don't make the plan forget
 }
 
 // Two workouts in a row far below what was planned: a pattern, not a bad day.
